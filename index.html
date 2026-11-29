@@ -323,7 +323,8 @@
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
       今すぐ同期（表示中の月）
     </button>
-    <p class="cal-desc">「今すぐ同期」で、表示中の月の勤務をカレンダー「バイト」向けの予定ファイル（.ics）として書き出します。書き出したファイルを開くと、iPhoneのカレンダーに追加できます（カレンダー名「バイト」を選んでください）。Webブラウザ単体ではiOSカレンダーへの直接書き込み権限がないため、.icsファイル経由の追加になります。同じ記録を再度書き出しても、予定が二重に増えないよう記録ごとのIDを引き継いでいます。夜勤など退勤が翌日になる勤務は、翌日の退勤時刻で予定を作ります。</p>
+    <button class="btn" id="calExportAllBtn" type="button" style="width:100%;margin-top:8px;opacity:.75;font-size:13px;padding:8px">この月をすべて書き出し直す</button>
+    <p class="cal-desc">アプリ（IPA）版は、iPhoneのカレンダー「バイト」へ直接同期します。何度押しても予定が増え続けることはなく、記録を直せば予定も直り、記録を消せば予定も消えます。Webブラウザ版は直接書き込みができないため、予定ファイル（.ics）経由になります。その場合も「今すぐ同期」は、まだ書き出していない勤務（新しい分・変わった分）だけを書き出すので、同じ予定が増え続けることはありません。取り込みを取り消したときなど、全部を出し直したいときは「この月をすべて書き出し直す」を使ってください。夜勤など退勤が翌日になる勤務は、翌日の退勤時刻で予定を作ります。</p>
   </section>
 
   <!-- 記録一覧 -->
@@ -482,7 +483,7 @@
   function uid(){ return "r"+Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
 
   /* ---------- 状態 ---------- */
-  var state = { settings:{ wage:1000, transport:0, lastPlace:"", includePayInExport:true, calSyncEnabled:true }, records:[], current:null };
+  var state = { settings:{ wage:1000, transport:0, lastPlace:"", includePayInExport:true, calSyncEnabled:true }, records:[], current:null, calIds:{}, calExported:{} };
   try{
     var raw = localStorage.getItem(LS_KEY);
     if(raw){
@@ -491,6 +492,8 @@
         if(parsed.settings) state.settings = Object.assign(state.settings, parsed.settings);
         if(Array.isArray(parsed.records)) state.records = parsed.records;
         if(parsed.current) state.current = parsed.current;
+        if(parsed.calIds) state.calIds = parsed.calIds;
+        if(parsed.calExported) state.calExported = parsed.calExported;
       }
     }
   }catch(e){ /* 保存領域が使えない環境ではメモリ上のみで動く */ }
@@ -522,6 +525,8 @@
       }
       if(ns.settings && !hadOwn) state.settings = Object.assign(state.settings, ns.settings);
       if(ns.current && !state.current) state.current = ns.current;
+      if(ns.calIds && !hadOwn) state.calIds = ns.calIds;
+      if(ns.calExported && !hadOwn) state.calExported = ns.calExported;
       save();
     }catch(e){}
   })();
@@ -1145,6 +1150,29 @@ window.addEventListener("beforeprint", function(){ updatePrintArea(); });
     var d = new Date(+p[0], (+p[1])-1, +p[2] + (addDays||0));
     return d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate());
   }
+  function buildEventLines(r, stamp){
+    var sMin = (+r.start.split(":")[0])*60 + (+r.start.split(":")[1]);
+    var eMin = (+r.end.split(":")[0])*60 + (+r.end.split(":")[1]);
+    // 退勤が出勤より早い時刻なら翌日まで働いたものとして、終了日を翌日にする（HTML版の実働計算と同じ扱い）
+    var endDate = icsDateOf(r.date, eMin < sMin ? 1 : 0);
+    var desc = "実働 "+fmtDur(workedMin(r))+"／休憩 "+(r.breakMin||0)+"分";
+    if(state.settings.includePayInExport !== false) desc += "／給料 "+fmtYen(payOf(r));
+    if(r.memo) desc += "\nメモ："+r.memo;
+    var lines = ["BEGIN:VEVENT"];
+    lines.push("UID:" + r.id + "@baito-jikan"); // 記録ごとの固定ID（再取り込みで二重登録を防ぐ）
+    lines.push("DTSTAMP:" + stamp);
+    lines.push("DTSTART:" + icsDateOf(r.date, 0) + "T" + r.start.replace(":", "") + "00");
+    lines.push("DTEND:" + endDate + "T" + r.end.replace(":", "") + "00");
+    lines.push("SUMMARY:" + icsEscape("バイト" + (r.place ? "（" + r.place + "）" : "")));
+    if(r.place) lines.push("LOCATION:" + icsEscape(r.place));
+    lines.push("DESCRIPTION:" + icsEscape(desc));
+    lines.push("END:VEVENT");
+    return lines;
+  }
+  // 書き出し済みかどうかの判定用（DTSTAMPは毎回変わるので除く）
+  function eventSignature(r){
+    return buildEventLines(r, "").filter(function(l){ return l.indexOf("DTSTAMP") !== 0; }).join("\n");
+  }
   function buildICS(recs){
     var nowD = new Date();
     var stamp = nowD.getUTCFullYear()+pad(nowD.getUTCMonth()+1)+pad(nowD.getUTCDate())
@@ -1157,25 +1185,101 @@ window.addEventListener("beforeprint", function(){ updatePrintArea(); });
       "X-WR-CALNAME:バイト"
     ];
     recs.forEach(function(r){
-      var sMin = (+r.start.split(":")[0])*60 + (+r.start.split(":")[1]);
-      var eMin = (+r.end.split(":")[0])*60 + (+r.end.split(":")[1]);
-      // 退勤が出勤より早い時刻なら翌日まで働いたものとして、終了日を翌日にする（HTML版の実働計算と同じ扱い）
-      var endDate = icsDateOf(r.date, eMin < sMin ? 1 : 0);
-      var desc = "実働 "+fmtDur(workedMin(r))+"／休憩 "+(r.breakMin||0)+"分";
-      if(state.settings.includePayInExport !== false) desc += "／給料 "+fmtYen(payOf(r));
-      if(r.memo) desc += "\nメモ："+r.memo;
-      lines.push("BEGIN:VEVENT");
-      lines.push("UID:" + r.id + "@baito-jikan"); // zip版と同じID形式（再取り込みで二重登録を防ぐ）
-      lines.push("DTSTAMP:" + stamp);
-      lines.push("DTSTART:" + icsDateOf(r.date, 0) + "T" + r.start.replace(":", "") + "00");
-      lines.push("DTEND:" + endDate + "T" + r.end.replace(":", "") + "00");
-      lines.push("SUMMARY:" + icsEscape("バイト" + (r.place ? "（" + r.place + "）" : "")));
-      if(r.place) lines.push("LOCATION:" + icsEscape(r.place));
-      lines.push("DESCRIPTION:" + icsEscape(desc));
-      lines.push("END:VEVENT");
+      lines = lines.concat(buildEventLines(r, stamp));
     });
     lines.push("END:VCALENDAR");
     return lines.join("\r\n") + "\r\n";
+  }
+  /* 殻アプリ（IPA）ではカレンダーへ直接同期する（重複なし・変更は上書き・削除も反映） */
+  var calRidSeq = 0, calPending = {};
+  window.__calCb = function(rid, json){
+    var p = calPending[rid];
+    if(p){ delete calPending[rid]; p(json || {}); }
+  };
+  function calCall(payload){
+    return new Promise(function(resolve){
+      var h = nativeHandler("cal");
+      if(!h){ resolve({ error: "nocal" }); return; }
+      var rid = ++calRidSeq;
+      calPending[rid] = resolve;
+      payload.rid = rid;
+      try{ h.postMessage(payload); }catch(e){ delete calPending[rid]; resolve({ error: "send" }); }
+    });
+  }
+  function recStartText(r){ return r.date + " " + r.start; }
+  function recEndText(r){
+    var endDate = r.date;
+    if(r.end <= r.start){ var nd = new Date(r.date + "T00:00:00"); nd.setDate(nd.getDate() + 1); endDate = dateStr(nd); }
+    return endDate + " " + r.end;
+  }
+  function syncCalendarNative(recs){
+    var from = viewY + "-" + pad(viewM + 1) + "-01";
+    var lastDay = new Date(viewY, viewM + 1, 0).getDate();
+    var to = viewY + "-" + pad(viewM + 1) + "-" + pad(lastDay);
+    toast("カレンダーと同期しています…");
+    calCall({ op: "list", from: from, to: to }).then(function(res){
+      if(res.error){ toast(res.error === "denied" ? "カレンダーのアクセスが許可されていません" : "カレンダーと同期できませんでした"); return; }
+      var events = res.events || [];
+      var byId = {};
+      events.forEach(function(ev){ byId[ev.id] = ev; });
+      var pool = events.slice();
+      function takeFromPool(match){
+        for(var i = 0; i < pool.length; i++){ if(match(pool[i])){ return pool.splice(i, 1)[0]; } }
+        return null;
+      }
+      var added = 0, updated = 0, removed = 0;
+      var ops = [];
+      recs.forEach(function(r){
+        var st = recStartText(r), en = recEndText(r), loc = r.place || "";
+        var payload = { op: "save", title: "バイト" + (r.place ? "（" + r.place + "）" : ""), notes: "実働 " + fmtDur(workedMin(r)) + "／休憩 " + (r.breakMin || 0) + "分", location: loc, start: st, end: en };
+        var eid = state.calIds[r.id];
+        if(eid && byId[eid]){
+          payload.id = eid;
+          takeFromPool(function(ev){ return ev.id === eid; });
+          ops.push(calCall(payload).then(function(rs){ if(rs.id){ state.calIds[r.id] = rs.id; updated++; } }));
+          return;
+        }
+        var found = takeFromPool(function(ev){ return ev.start === st && ev.end === en && (ev.location || "") === loc; });
+        if(found){
+          payload.id = found.id;
+          ops.push(calCall(payload).then(function(rs){ if(rs.id){ state.calIds[r.id] = rs.id; updated++; } }));
+          // 同じ日時の余分な複製は1つにまとめる（.icsの再取り込みで増えた分）
+          var dup;
+          while((dup = takeFromPool(function(ev){ return ev.start === st && ev.end === en && (ev.location || "") === loc; })) !== null){
+            (function(d){ ops.push(calCall({ op: "delete", id: d.id }).then(function(){ removed++; })); })(dup);
+          }
+        }else{
+          ops.push(calCall(payload).then(function(rs){ if(rs.id){ state.calIds[r.id] = rs.id; added++; } }));
+        }
+      });
+      // アプリで消えた記録の予定は、カレンダーからも消す
+      Object.keys(state.calIds).forEach(function(rid){
+        var still = state.records.some(function(r){ return r.id === rid; });
+        if(!still){
+          var eid2 = state.calIds[rid];
+          delete state.calIds[rid];
+          ops.push(calCall({ op: "delete", id: eid2 }).then(function(){ removed++; }));
+        }
+      });
+      return Promise.all(ops).then(function(){
+        save();
+        toast("カレンダーと同期しました（新規 " + added + "件・更新 " + updated + "件・削除 " + removed + "件）");
+      });
+    });
+  }
+  function exportIcs(recs, isAll){
+    var text = buildICS(recs);
+    recs.forEach(function(r){ state.calExported[r.id] = eventSignature(r); });
+    save();
+    var shareIcsH = nativeHandler("share");
+    if(shareIcsH){ shareIcsH.postMessage({ name: "バイト勤務記録_" + viewY + "年" + (viewM + 1) + "月.ics", text: text }); toast("カレンダー予定（.ics）を書き出しました"); return; }
+    var blob = new Blob([text], {type:"text/calendar;charset=utf-8"});
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "バイト_" + viewY + "_" + pad(viewM + 1) + ".ics";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
+    toast(isAll ? "この月の勤務をすべて書き出しました。開いてカレンダー「バイト」に追加してください" : "新しい勤務だけを書き出しました。開いてカレンダー「バイト」に追加してください");
   }
   if($("calSyncNowBtn")){
     $("calSyncNowBtn").addEventListener("click", function(){
@@ -1185,15 +1289,23 @@ window.addEventListener("beforeprint", function(){ updatePrintArea(); });
       }
       var recs = sortedMonthAsc();
       if(!recs.length){ toast("同期する勤務記録がありません"); return; }
-      var shareIcsH = nativeHandler("share");
-      if(shareIcsH){ shareIcsH.postMessage({ name: "バイト勤務記録_" + viewY + "年" + (viewM + 1) + "月.ics", text: buildICS(recs) }); toast("カレンダー予定（.ics）を書き出しました"); return; }
-      var blob = new Blob([buildICS(recs)], {type:"text/calendar;charset=utf-8"});
-      var a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "バイト_" + viewY + "_" + pad(viewM + 1) + ".ics";
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
-      toast("カレンダー予定（.ics）を書き出しました。開いてカレンダー「バイト」に追加してください");
+      if(nativeHandler("cal")){ syncCalendarNative(recs); return; }
+      // Web版はファイル経由のみ。書き出し済みの記録は二重に増えないよう、新しい分・変わった分だけ出す
+      var fresh = recs.filter(function(r){ return state.calExported[r.id] !== eventSignature(r); });
+      if(!fresh.length){ toast("新しい勤務はありません（すべて書き出し済みです）"); return; }
+      exportIcs(fresh, false);
+    });
+  }
+  if($("calExportAllBtn")){
+    $("calExportAllBtn").addEventListener("click", function(){
+      if(state.settings.calSyncEnabled === false){
+        toast("カレンダー同期がオフになっています（上のチェックでオンにできます）");
+        return;
+      }
+      var recs = sortedMonthAsc();
+      if(!recs.length){ toast("同期する勤務記録がありません"); return; }
+      if(nativeHandler("cal")){ syncCalendarNative(recs); return; }
+      exportIcs(recs, true);
     });
   }
 
