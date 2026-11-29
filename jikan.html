@@ -93,9 +93,6 @@
   }
   .wage-input:focus{outline:2px solid var(--accent);border-color:var(--accent)}
   .est-pay{font-size:18px;font-weight:900;color:var(--ink);white-space:nowrap}
-  .hi-box{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;font-size:13px;color:var(--muted);font-weight:700}
-  .hi-box .wage-input{width:64px}.hi-box #wage2Input{width:84px}
-  .hi-box .hi-min{margin-left:auto;font-weight:700;white-space:nowrap}
   .est-pay .approx{font-size:13px;color:var(--muted);font-weight:700;margin-right:2px}
 
   /* 勤務を記録カード（画像1・3のメインパネル） */
@@ -347,13 +344,13 @@
         <span>円</span>
       </div>
     </div>
-    <div class="hi-box">
-      <span>土日祝の</span>
-      <input type="number" inputmode="numeric" pattern="[0-9]*" class="wage-input" id="hiFromInput" value="19" min="0" max="23" step="1" aria-label="何時から" />
-      <span>時から</span>
-      <input type="number" inputmode="numeric" pattern="[0-9]*" class="wage-input" id="wage2Input" value="2000" min="0" step="10" aria-label="土日祝の時給" placeholder="なし" />
-      <span>円</span>
-      <span class="hi-min" id="hiMinLbl"></span>
+    <div class="sum-bottom">
+      <div class="wage-box">
+        <span>土日19時以降</span>
+        <input type="number" inputmode="numeric" pattern="[0-9]*" class="wage-input" id="wage2Input" value="2000" min="0" step="1" aria-label="土日19時以降の時給" />
+        <span>円</span>
+      </div>
+      <div class="est-pay"><span class="approx">土日は19時から適用</span></div>
     </div>
   </section>
 
@@ -559,8 +556,6 @@
   var state = {
     settings: {
       wage: 1500,
-      wage2: 2000,
-      hiFrom: 19,
       transport: 0,
       lastPlace: "",
       includePayInExport: true,
@@ -636,6 +631,10 @@
           if(ns._settings && ns._settings.wage && !hadOwn){
             var w0 = parseInt(ns._settings.wage, 10);
             if(w0 > 0) state.settings.wage = w0;
+          }
+          if(ns._settings && ns._settings.wage2 && !hadOwn){
+            var w20 = parseInt(ns._settings.wage2, 10);
+            if(w20 > 0) state.settings.wage2 = w20;
           }
         }
       }
@@ -732,45 +731,29 @@
   function workedMin(rec){
     return Math.max(0, spanMin(rec.start, rec.end) - (rec.breakMin || 0));
   }
-  /* 祝日（国民の祝日・振替休日・国民の休日） */
-  var HOL = {};
-  function holidays(y){
-    if(HOL[y]) return HOL[y];
-    var h = {};
-    function k(m, d){ return y + "-" + pad(m) + "-" + pad(d); }
-    function nth(m, n){ var f = new Date(y, m-1, 1).getDay(); return 1 + ((8 - f) % 7) + (n - 1) * 7; }
-    [[1,1],[2,11],[2,23],[4,29],[5,3],[5,4],[5,5],[8,11],[11,3],[11,23]].forEach(function(a){ h[k(a[0], a[1])] = 1; });
-    h[k(1, nth(1,2))] = 1; h[k(7, nth(7,3))] = 1; h[k(9, nth(9,3))] = 1; h[k(10, nth(10,2))] = 1;
-    h[k(3, Math.floor(20.8431 + 0.242194*(y-1980) - Math.floor((y-1980)/4)))] = 1;
-    h[k(9, Math.floor(23.2488 + 0.242194*(y-1980) - Math.floor((y-1980)/4)))] = 1;
-    Object.keys(h).sort().forEach(function(d){
-      var t = new Date(d + "T00:00:00"); if(t.getDay() !== 0) return;
-      var n = new Date(t); do{ n.setDate(n.getDate() + 1); }while(h[dateStr(n)]); h[dateStr(n)] = 1;
-    });
-    for(var m = 1; m <= 12; m++) for(var d = 1; d <= 31; d++){
-      var t = new Date(y, m-1, d); if(t.getMonth() !== m-1) break;
-      var s = dateStr(t); if(h[s] || t.getDay() === 0) continue;
-      var a = new Date(y, m-1, d-1), b = new Date(y, m-1, d+1);
-      if(h[dateStr(a)] && h[dateStr(b)]) h[s] = 1;
-    }
-    return HOL[y] = h;
+  function wage2Of(rec){
+    var w = rec && rec.wage2 != null ? rec.wage2 : state.settings.wage2;
+    return w != null ? w : 2000;
   }
-  function isHoliday(date){ return !!holidays(+date.slice(0, 4))[date]; }
-  function isHiDay(date){ var w = new Date(date + "T00:00:00").getDay(); return w === 0 || w === 6 || isHoliday(date); }
-  /* 土日祝の「○時から」の分（出勤した日で決める。夜中0時を過ぎても続けて数える）。休憩はふつうの時給の分から先に引く */
-  function hiMin(rec){
-    var w2 = +state.settings.wage2 || 0;
-    if(!w2 || !rec.date || !rec.start || !rec.end || !isHiDay(rec.date)) return 0;
-    var s = rec.start.split(":"), sm = (+s[0])*60 + (+s[1]), span = spanMin(rec.start, rec.end);
-    var from = (state.settings.hiFrom != null && state.settings.hiFrom !== "" ? +state.settings.hiFrom : 19) * 60;
-    var hi = Math.max(0, sm + span - Math.max(sm, from)), norm = span - hi, b = rec.breakMin || 0;
-    var b1 = Math.min(b, norm); b -= b1;
-    return Math.max(0, hi - b);
+  // 土日の19時以降の実働分（分）。出勤日が土日の勤務が対象で、19時以降はその勤務の終わりまで。
+  // 休憩は19時より前の時間から引く前提で数える
+  function premiumMin(rec){
+    if(!wage2Of(rec)) return 0;
+    var dow = new Date(rec.date + "T00:00:00").getDay();
+    if(dow !== 0 && dow !== 6) return 0;
+    var s = rec.start.split(":"), sm = (+s[0]) * 60 + (+s[1]);
+    var span = spanMin(rec.start, rec.end);
+    var cutoff = 19 * 60;
+    var after = sm >= cutoff ? span : Math.max(0, sm + span - cutoff);
+    var before = span - after;
+    var brk = rec.breakMin || 0;
+    return Math.max(0, after - Math.max(0, brk - before));
   }
-  function payOf(rec, wageDefault){
-    var wage = (rec.wage != null ? rec.wage : (wageDefault != null ? wageDefault : state.settings.wage)) || 0;
-    var wm = workedMin(rec), hi = hiMin(rec), w2 = +state.settings.wage2 || 0;
-    return Math.floor((wm - hi) * wage / 60 + hi * w2 / 60) + (rec.transport || 0);
+  function payOf(rec){
+    var wage = (rec.wage != null ? rec.wage : state.settings.wage) || 0;
+    var wm = workedMin(rec);
+    var pm = premiumMin(rec);
+    return Math.floor(((wm - pm) * wage + pm * wage2Of(rec)) / 60) + (rec.transport || 0);
   }
   function monthRecords(y, m){
     var key = y + "-" + pad(m+1);
@@ -811,8 +794,8 @@
     if(sHM && eHM){
       var wm = Math.max(0, spanMin(sHM, eHM) - selectedBreak);
       var wage = parseInt($("wageInput").value, 10) || state.settings.wage || 0;
-      var dd = parseDateInput ? parseDateInput($("dateInput").value) : null;
-      var est = payOf({ date: dd || "", start: sHM, end: eHM, breakMin: selectedBreak, wage: wage });
+      var iso = parseDateInput($("dateInput").value) || dateStr(new Date());
+      var est = payOf({ date: iso, start: sHM, end: eHM, breakMin: selectedBreak, wage: wage, wage2: wage2Of(null), transport: 0 });
       $("calcPreview").textContent = "実働 " + fmtColonHM(wm) + "（休憩 " + selectedBreak + "分） ／ 概算 約" + fmtYenPlain(est) + "円";
     }else{
       $("calcPreview").textContent = "出勤と退勤を入れると時間が出ます";
@@ -825,8 +808,7 @@
     $("dateInput").value = reiwaDateStr(dateStr(d));
     $("memoInput").value = state.settings.lastPlace || "";
     $("wageInput").value = state.settings.wage;
-    $("wage2Input").value = state.settings.wage2 || "";
-    $("hiFromInput").value = state.settings.hiFrom != null ? state.settings.hiFrom : 19;
+    $("wage2Input").value = wage2Of(null);
     $("includePayBox").classList.toggle("off", !state.settings.includePayInExport);
     $("calSyncBox").classList.toggle("off", !state.settings.calSyncEnabled);
     renderKeypadDisplay();
@@ -947,6 +929,7 @@
       place: memo,
       memo: "",
       wage: wage,
+      wage2: wage2Of(null),
       transport: state.settings.transport || 0
     };
     state.records.push(rec);
@@ -976,17 +959,14 @@
     renderSummary();
     renderKeypadDisplay();
   });
-
-  // 土日祝の時給・何時から
-  function hiChanged(){
-    var w2 = Math.max(0, parseInt($("wage2Input").value, 10) || 0);
-    var f = parseInt($("hiFromInput").value, 10); if(isNaN(f) || f < 0 || f > 23) f = 19;
-    $("wage2Input").value = w2 || ""; $("hiFromInput").value = f;
-    state.settings.wage2 = w2; state.settings.hiFrom = f;
-    save(); renderSummary(); renderKeypadDisplay();
-  }
-  $("wage2Input").addEventListener("change", hiChanged);
-  $("hiFromInput").addEventListener("change", hiChanged);
+  $("wage2Input").addEventListener("change", function(){
+    var w = Math.max(0, parseInt($("wage2Input").value, 10) || 0);
+    $("wage2Input").value = w;
+    state.settings.wage2 = w;
+    save();
+    renderSummary();
+    renderKeypadDisplay();
+  });
 
   // 月切替
   $("prevMonth").addEventListener("click", function(){
@@ -1008,15 +988,12 @@
     var days = {}, totalMin = 0, totalPay = 0;
     var defaultWage = parseInt($("wageInput").value, 10) || state.settings.wage || 0;
 
-    var totalHi = 0;
     recs.forEach(function(r){
       days[r.date] = 1;
       var wm = workedMin(r);
       totalMin += wm;
-      totalHi += hiMin(r);
-      totalPay += payOf(r, defaultWage);
+      totalPay += payOf(r);
     });
-    $("hiMinLbl").textContent = totalHi ? "うち " + fmtColonHM(totalHi) : "";
 
     var dayCount = Object.keys(days).length;
     var avgMin = dayCount > 0 ? Math.round(totalMin / dayCount) : 0;
@@ -1170,13 +1147,13 @@
     var area = $("printArea"); if(!area) return;
     var recs = monthRecords(viewY, viewM).slice().sort(function(a, b){ return (a.date + a.start).localeCompare(b.date + b.start); });
     var withPay = state.settings.includePayInExport;
-    var tMin = 0, tPay = 0, tHi = 0;
+    var tMin = 0, tPay = 0;
     var days = {};
     var rows = recs.map(function(r){
       var dt = new Date(r.date + "T00:00:00");
       var wm = workedMin(r);
       var p = payOf(r);
-      tMin += wm; tPay += p; tHi += hiMin(r);
+      tMin += wm; tPay += p;
       days[r.date] = 1;
       return "<tr><td>" + (dt.getMonth() + 1) + "/" + dt.getDate() + "</td>"
         + "<td>" + DOW[dt.getDay()] + "</td>"
@@ -1192,8 +1169,8 @@
       + "<tr><td>出勤日数</td><td class='r'>" + dayCount + " 日</td></tr>"
       + "<tr class='big'><td>合計時間</td><td class='r'>" + fmtJpDur(tMin) + "</td></tr>"
       + "<tr><td>合計（分）</td><td class='r'>" + tMin.toLocaleString("ja-JP") + " 分</td></tr>"
-      + (withPay ? "<tr><td>時給" + (tHi ? "（" + fmtJpDur(tMin - tHi) + "）" : "") + "</td><td class='r'>" + fmtYenPlain(state.settings.wage || 0) + " 円</td></tr>"
-        + (tHi ? "<tr><td>土日祝 " + (state.settings.hiFrom != null ? state.settings.hiFrom : 19) + "時からの時給（" + fmtJpDur(tHi) + "）</td><td class='r'>" + fmtYenPlain(state.settings.wage2 || 0) + " 円</td></tr>" : "")
+      + (withPay ? "<tr><td>時給</td><td class='r'>" + fmtYenPlain(state.settings.wage || 0) + " 円</td></tr>"
+        + (wage2Of(null) ? "<tr><td>土日19時以降</td><td class='r'>" + fmtYenPlain(wage2Of(null)) + " 円</td></tr>" : "")
         + "<tr class='big'><td>概算給料</td><td class='r'>" + fmtYenPlain(tPay) + " 円</td></tr>" : "")
       + "</table>";
     area.innerHTML = "<h1>バイト勤務記録　" + viewY + "年" + (viewM + 1) + "月</h1>"
