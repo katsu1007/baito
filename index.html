@@ -262,8 +262,12 @@
         <label class="flabel" for="transportInput">交通費（1勤務あたり・円）</label>
         <div class="yen-wrap"><input class="field" id="transportInput" type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="1" placeholder="0" enterkeyhint="done" /></div>
       </div>
+      <div>
+        <label class="flabel" for="wage2Input">土日19時以降の時給（円）</label>
+        <div class="yen-wrap"><input class="field" id="wage2Input" type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="1" placeholder="2000" enterkeyhint="done" /></div>
+      </div>
     </div>
-    <p class="setnote">給料は「実働時間 × 時給 ＋ 交通費」だけです。深夜・残業の割増はありません。時給は勤務ごとに記録されるので、あとで時給を変更しても過去の給料は変わりません。</p>
+    <p class="setnote">給料は「実働時間 × 時給 ＋ 交通費」です。土日の19時以降は「土日19時以降の時給」で計算します（0にすると無効）。それ以外の深夜・残業の割増はありません。時給は勤務ごとに記録されるので、あとで時給を変更しても過去の給料は変わりません。</p>
     <div class="update-box">
       <button class="btn" id="updateBtn" type="button">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
@@ -542,9 +546,29 @@
     var w = spanMin(rec.start, rec.end) - (rec.breakMin||0);
     return Math.max(0, w);
   }
+  function wage2Of(rec){
+    var w = rec && rec.wage2 != null ? rec.wage2 : state.settings.wage2;
+    return w != null ? w : 2000;
+  }
+  // 土日の19時以降の実働分（分）。出勤日が土日の勤務が対象で、19時以降はその勤務の終わりまで。
+  // 休憩は19時より前の時間から引く前提で数える
+  function premiumMin(rec){
+    if(!wage2Of(rec)) return 0;
+    var dow = new Date(rec.date + "T00:00:00").getDay();
+    if(dow !== 0 && dow !== 6) return 0;
+    var s = rec.start.split(":"), sm = (+s[0]) * 60 + (+s[1]);
+    var span = spanMin(rec.start, rec.end);
+    var cutoff = 19 * 60;
+    var after = sm >= cutoff ? span : Math.max(0, sm + span - cutoff);
+    var before = span - after;
+    var brk = rec.breakMin || 0;
+    return Math.max(0, after - Math.max(0, brk - before));
+  }
   function payOf(rec){
     var wage = (rec.wage!=null? rec.wage : state.settings.wage) || 0;
-    return Math.floor(workedMin(rec) * wage / 60) + (rec.transport||0);
+    var wm = workedMin(rec);
+    var pm = premiumMin(rec);
+    return Math.floor(((wm - pm) * wage + pm * wage2Of(rec)) / 60) + (rec.transport||0);
   }
   function monthRecords(y, m){
     var key = y+"-"+pad(m+1);
@@ -589,8 +613,8 @@
     var workedMs = (nowMs - cur.startTs) - liveBreakMs(cur, nowMs);
     $("liveTimer").textContent = fmtHMS(workedMs);
     $("liveBreak").textContent = fmtDur(liveBreakMs(cur, nowMs)/60000);
-    var wage = cur.wage || 0;
-    var pay = Math.floor(Math.max(0,workedMs)/60000 * wage / 60) + (cur.transport||0);
+    var tmpRec = { date: cur.date, start: cur.startStr, end: timeStr(new Date(nowMs)), breakMin: Math.round(liveBreakMs(cur, nowMs)/60000), wage: cur.wage, wage2: cur.wage2, transport: cur.transport||0 };
+    var pay = payOf(tmpRec);
     $("livePay").textContent = fmtYen(pay);
   }
 
@@ -600,7 +624,7 @@
     state.current = {
       date: dateStr(d), startTs: d.getTime(), startStr: timeStr(d),
       place: place, breakMin: 0, breakStartTs: null,
-      wage: state.settings.wage, transport: state.settings.transport
+      wage: state.settings.wage, wage2: wage2Of(null), transport: state.settings.transport
     };
     state.settings.lastPlace = place;
     save(); renderPunch();
@@ -628,7 +652,7 @@
     var rec = {
       id: uid(), date: cur.date, start: cur.startStr, end: timeStr(d),
       breakMin: breakMin, place: cur.place||"", memo:"",
-      wage: cur.wage, transport: cur.transport||0
+      wage: cur.wage, wage2: cur.wage2, transport: cur.transport||0
     };
     state.records.push(rec);
     state.current = null;
@@ -642,6 +666,7 @@
   function renderSettings(){
     if(document.activeElement !== $("wageInput")) $("wageInput").value = state.settings.wage;
     if(document.activeElement !== $("transportInput")) $("transportInput").value = state.settings.transport;
+    if(document.activeElement !== $("wage2Input")) $("wage2Input").value = wage2Of(null);
     renderToggles();
   }
   /* ---------- 書き出しオプション／カレンダー同期のオン・オフ（zip版から取り込み） ---------- */
@@ -664,13 +689,15 @@
     toast(state.settings.calSyncEnabled ? "カレンダー同期をオンにしました" : "カレンダー同期をオフにしました");
   });
   function onSettingChange(){
-    var w = parseInt($("wageInput").value,10), t = parseInt($("transportInput").value,10);
+    var w = parseInt($("wageInput").value,10), t = parseInt($("transportInput").value,10), w2 = parseInt($("wage2Input").value,10);
     state.settings.wage = isNaN(w)? 0 : Math.max(0,w);
     state.settings.transport = isNaN(t)? 0 : Math.max(0,t);
+    state.settings.wage2 = isNaN(w2)? 0 : Math.max(0,w2);
     save(); renderSummary(); renderList();
   }
   $("wageInput").addEventListener("change", onSettingChange);
   $("transportInput").addEventListener("change", onSettingChange);
+  $("wage2Input").addEventListener("change", onSettingChange);
 
   /* ---------- 月サマリー ---------- */
   function renderSummary(){
@@ -785,6 +812,7 @@
     }else{
       data.id = uid();
       data.wage = state.settings.wage; // 新規は保存時点の設定時給を記録（あとで設定を変えても過去分は変わらない）
+      data.wage2 = wage2Of(null);
       state.records.push(data);
       toast("記録を追加しました");
     }
@@ -884,6 +912,7 @@
       + "<tr class='big'><td>合計時間</td><td class='r'>" + fmtJpDur(tMin) + "</td></tr>"
       + "<tr><td>合計（分）</td><td class='r'>" + tMin.toLocaleString("ja-JP") + " 分</td></tr>"
       + (withPay ? "<tr><td>時給</td><td class='r'>" + fmtYenPlain(state.settings.wage || 0) + " 円</td></tr>"
+        + (wage2Of(null) ? "<tr><td>土日19時以降</td><td class='r'>" + fmtYenPlain(wage2Of(null)) + " 円</td></tr>" : "")
         + "<tr class='big'><td>概算給料</td><td class='r'>" + fmtYenPlain(tPay) + " 円</td></tr>" : "")
       + "</table>";
     area.innerHTML = "<h1>バイト勤務記録　" + viewY + "年" + (viewM + 1) + "月</h1>"
