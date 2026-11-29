@@ -489,9 +489,36 @@
     }
   }catch(e){ /* 保存領域が使えない環境ではメモリ上のみで動く */ }
 
+  /* ---------- 殻アプリ（IPA）との連携 ---------- */
+  function nativeHandler(name){
+    try{ return (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[name]) || null; }catch(e){ return null; }
+  }
   function save(){
     try{ localStorage.setItem(LS_KEY, JSON.stringify(state)); }catch(e){}
+    var sh = nativeHandler("store");
+    if(sh){ try{ sh.postMessage(JSON.stringify(state)); }catch(e){} }
   }
+  // 殻に保存された状態を取り込む（旧「バイト時間」の記録も同じ形式なのでそのまま引き継げる）
+  (function importNative(){
+    try{
+      var ns = window.__nativeState;
+      if(!ns || typeof ns !== "object") return;
+      var hadOwn = false;
+      try{ hadOwn = !!localStorage.getItem(LS_KEY); }catch(e){}
+      if(Array.isArray(ns.records) && ns.records.length){
+        if(!hadOwn || !state.records.length){
+          state.records = ns.records;
+        }else{
+          var seen = {};
+          state.records.forEach(function(r){ if(r && r.id) seen[r.id] = 1; });
+          ns.records.forEach(function(r){ if(r && r.id && !seen[r.id]) state.records.push(r); });
+        }
+      }
+      if(ns.settings && !hadOwn) state.settings = Object.assign(state.settings, ns.settings);
+      if(ns.current && !state.current) state.current = ns.current;
+      save();
+    }catch(e){}
+  })();
 
   var now = new Date();
   var viewY = now.getFullYear(), viewM = now.getMonth(); // 0-based
@@ -867,6 +894,8 @@
     if(withPay) totRow.push("", tPay);
     lines.push(totRow.join(","));
     var csv = "\uFEFF" + lines.join("\r\n");
+    var shareCsvH = nativeHandler("share");
+    if(shareCsvH){ shareCsvH.postMessage({ name: "バイト勤務記録_" + viewY + "年" + (viewM + 1) + "月.csv", text: csv }); toast("CSVを書き出しました"); return; }
     var blob = new Blob([csv], {type:"text/csv;charset=utf-8"});
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -944,7 +973,16 @@
       var shareBtn = document.createElement("button");
       shareBtn.type = "button"; shareBtn.className = "pv-share"; shareBtn.id = "pvShareBtn";
       shareBtn.textContent = "PDFを共有・保存";
-      shareBtn.addEventListener("click", function(){ hidePdfPreview(); exportPdfFile(); });
+      shareBtn.addEventListener("click", function(){
+        var pdfH = nativeHandler("pdf");
+        if(pdfH){
+          pdfH.postMessage({ name: "バイト勤務記録_" + viewY + "年" + (viewM + 1) + "月.pdf", html: nativePdfHtml() });
+          hidePdfPreview();
+          toast("PDFを作成しました");
+          return;
+        }
+        hidePdfPreview(); exportPdfFile();
+      });
       var closeBtn = document.createElement("button");
       closeBtn.type = "button"; closeBtn.className = "pv-close"; closeBtn.id = "pvCloseBtn";
       closeBtn.textContent = "閉じる";
@@ -957,6 +995,22 @@
     pdfPreviewEl.classList.add("open");
   }
   function hidePdfPreview(){ if(pdfPreviewEl) pdfPreviewEl.classList.remove("open"); }
+  // 殻アプリ（IPA）では、殻のPDF作成に渡すための完結したHTMLを作る
+  function nativePdfHtml(){
+    return "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><style>"
+      + "@page{size:A4;margin:12mm}"
+      + "body{font-family:-apple-system,'Hiragino Kaku Gothic ProN','Hiragino Sans','Noto Sans JP','Yu Gothic',sans-serif;color:#000;background:#fff;font-size:12px;margin:0;padding:12px}"
+      + "h1{font-size:19px;margin:0 0 10px}"
+      + ".print-table{width:100%;border-collapse:collapse}"
+      + ".print-table th,.print-table td{border:1px solid #b9bdcc;padding:5px 7px;text-align:left}"
+      + ".print-table th{background:#e9ecf5}"
+      + ".print-table .r{text-align:right}"
+      + ".print-sum{width:70%;margin:12px 0 0 auto;border-collapse:collapse}"
+      + ".print-sum td{border-bottom:1px solid #b9bdcc;padding:5px 7px}"
+      + ".print-sum td.r{text-align:right;white-space:nowrap}"
+      + ".print-sum .big td{font-size:15px;font-weight:800}"
+      + "</style></head><body>" + $("printArea").innerHTML + "</body></html>";
+  }
   function exportPdfFile(){
     ensurePdfLibs().then(function(){
       var area = $("printArea");
@@ -1113,6 +1167,8 @@ window.addEventListener("beforeprint", function(){ updatePrintArea(); });
       }
       var recs = sortedMonthAsc();
       if(!recs.length){ toast("同期する勤務記録がありません"); return; }
+      var shareIcsH = nativeHandler("share");
+      if(shareIcsH){ shareIcsH.postMessage({ name: "バイト勤務記録_" + viewY + "年" + (viewM + 1) + "月.ics", text: buildICS(recs) }); toast("カレンダー予定（.ics）を書き出しました"); return; }
       var blob = new Blob([buildICS(recs)], {type:"text/calendar;charset=utf-8"});
       var a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -1167,6 +1223,8 @@ window.addEventListener("beforeprint", function(){ updatePrintArea(); });
   /* ---------- HTMLダウンロード（GitHub Pages用） ---------- */
   $("downloadHtmlBtn").addEventListener("click", function(){
     var html = "<!doctype html>\n" + document.documentElement.outerHTML;
+    var shareHtmlH = nativeHandler("share");
+    if(shareHtmlH){ shareHtmlH.postMessage({ name: "index.html", text: html }); toast("index.html を保存しました"); return; }
     var blob = new Blob([html], {type:"text/html;charset=utf-8"});
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
