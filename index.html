@@ -52,6 +52,10 @@
 
   .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 16px;margin-bottom:14px}
   .card h2{font-size:13px;margin:0 0 12px;color:var(--muted);letter-spacing:.1em;font-weight:700}
+  .set-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;background:none;border:none;padding:2px 0;cursor:pointer;font-size:13px;color:var(--muted);letter-spacing:.1em;font-weight:700;font-family:inherit}
+  .set-toggle .set-arrow{font-size:18px;letter-spacing:0;transition:transform .2s}
+  .set-toggle[aria-expanded="true"] .set-arrow{transform:rotate(90deg)}
+  .set-body{margin-top:12px}
   label.flabel{display:block;font-size:12.5px;font-weight:700;color:var(--muted);margin:0 0 6px}
   .field{width:100%;border:1.5px solid var(--line);background:var(--card);border-radius:10px;padding:10px 12px;font-size:16px}
   .field:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
@@ -252,7 +256,8 @@
 
   <!-- 設定 -->
   <section class="card" aria-label="設定">
-    <h2>設定（給料計算）</h2>
+    <button class="set-toggle" id="settingsToggle" type="button" aria-expanded="false"><span>設定（給料計算）</span><span class="set-arrow" aria-hidden="true">›</span></button>
+    <div class="set-body" id="settingsBody" hidden>
     <div class="setgrid">
       <div>
         <label class="flabel" for="wageInput">時給（円）</label>
@@ -274,6 +279,7 @@
         <span id="updateBtnLabel">最新版に更新</span>
       </button>
       <p class="update-note"><b>記録は消えません。</b>更新はこのボタンでできます（アイコンの削除・入れ直しは不要）。ホーム画面のままで、Safariで開け直さなくても最新版になります。</p>
+    </div>
     </div>
   </section>
 
@@ -725,6 +731,18 @@
   $("wageInput").addEventListener("change", onSettingChange);
   $("transportInput").addEventListener("change", onSettingChange);
   $("wage2Input").addEventListener("change", onSettingChange);
+
+  /* 設定カードの開閉（メニュー化して、下の内容を上に詰める） */
+  var setBodyEl = $("settingsBody"), setTglEl = $("settingsToggle");
+  function setSettingsOpen(open){
+    setBodyEl.hidden = !open;
+    setTglEl.setAttribute("aria-expanded", open ? "true" : "false");
+    try{ localStorage.setItem("baito-settings-open", open ? "1" : "0"); }catch(e){}
+  }
+  var setInitOpen = false;
+  try{ setInitOpen = localStorage.getItem("baito-settings-open") === "1"; }catch(e){}
+  setSettingsOpen(setInitOpen);
+  setTglEl.addEventListener("click", function(){ setSettingsOpen(setBodyEl.hidden); });
 
   /* ---------- 月サマリー ---------- */
   function renderSummary(){
